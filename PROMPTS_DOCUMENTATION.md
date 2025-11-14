@@ -302,3 +302,180 @@ Example response format:
 ```
 
 ---
+
+## 2. Промты Slash-команд (Slash Commands Prompts)
+
+Специализированные промты для встроенных slash-команд, которые выполняют конкретные задачи.
+
+### 2.1 /commit - Генерация Commit Message
+
+**Файл:** `core/commands/slash/built-in-legacy/commit.ts:16`
+
+**Назначение:** Генерирует commit message на основе git diff текущих изменений.
+
+**Особенности:**
+- Анализирует diff изменений (staged или unstaged)
+- Генерирует краткое однострочное описание (до 80 символов)
+- Добавляет до 5 коротких bullet points (до 40 символов каждый)
+- Выводит только текст commit message без кавычек
+
+**Промт:**
+```typescript
+const prompt = `${diff.join("\n")}\n\nGenerate a commit message for the above set of changes. First, give a single sentence, no more than 80 characters. Then, after 2 line breaks, give a list of no more than 5 short bullet points, each no more than 40 characters. Output nothing except for the commit message, and don't surround it in quotes.`;
+```
+
+---
+
+### 2.2 /review - Код-ревью
+
+**Файл:** `core/commands/slash/built-in-legacy/review.ts:4-11`
+
+**Назначение:** Выполняет комплексное ревью кода с фокусом на читабельность, поддерживаемость, производительность и code smells.
+
+**Особенности:**
+- Дружелюбный тон коллеги-инженера
+- Последовательный анализ кода (сверху вниз)
+- Описательная обратная связь без ссылок на номера строк
+- Примеры улучшений для каждой проблемы
+- Структурированный формат: проблема → объяснение → решение
+
+**Промт:**
+```typescript
+const prompt = `
+     Review the following code, focusing on Readability, Maintainability, Code Smells, Speed, and Memory Performance. Provide feedback with these guidelines:
+
+     Tone: Friendly casual tone of a fellow engineer, ensure the feedback is clear and focused on practical improvements.
+     Orderly Analysis: Address the code sequentially, from top to bottom, to ensure a thorough review without skipping any parts.
+     Descriptive Feedback: Avoid referencing line numbers directly, as they may vary. Instead, describe the code sections or specific constructs that need attention, explaining the reasons clearly.
+     Provide Examples: For each issue identified, offer an example of how the code could be improved or rewritten for better clarity, performance, or maintainability.
+     Your response should be structured to first identify the issue, then explain why it's a problem, and finally, offer a solution with example code.`;
+```
+
+---
+
+### 2.3 /issue - Генерация GitHub Issue
+
+**Файл:** `core/commands/slash/built-in-legacy/draftIssue.ts:5-22`
+
+**Назначение:** Генерирует заголовок и тело GitHub issue на основе запроса пользователя.
+
+**Особенности:**
+- Сначала генерирует краткий заголовок (до 20 слов)
+- Создает детальное описание issue
+- Включает кодовые фрагменты если они релевантны
+- Описывает шаги воспроизведения проблемы
+- Описывает идеальное решение и ожидаемое поведение
+- Использует markdown форматирование
+- Создает прямую ссылку для создания issue на GitHub
+
+**Промт для заголовка:**
+```typescript
+const titlePrompt = `Generate a title for the GitHub issue requested in this user input: '${input}'. Use no more than 20 words and output nothing other than the title. Do not surround it with quotes. The title is: `;
+```
+
+**Промт для тела issue:**
+```typescript
+const PROMPT = (input: string, title: string) => `You will be asked to generate the body of a GitHub issue given a user request. You should follow these rules:
+- Be descriptive but do not make up details
+- If the the user request includes any code snippets that are relevant, reference them in code blocks
+- Describe step by step how to reproduce the problem
+- Describe the ideal solution to the problem
+- Describe the expected behavior after the issue has been resolved
+- This issue will be read by a team member
+- Use markdown formatting, but you do not need to surround the entire body with triple backticks
+{additional_instructions}
+
+Here is the user request: '${input}'
+
+Title: ${title}
+
+Body:\n\n`;
+```
+
+---
+
+### 2.4 /onboard - Онбординг в Кодовую Базу
+
+**Файл:** `core/commands/slash/built-in-legacy/onboard.ts:126-163`
+
+**Назначение:** Помогает новому разработчику ознакомиться с проектом, анализируя структуру директорий, README файлы и файлы зависимостей.
+
+**Особенности:**
+- Исследует структуру проекта (до 2 уровней вглубь)
+- Читает README.md и файлы package management (package.json, requirements.txt, и т.д.)
+- Идентифицирует до 10 наиболее важных папок
+- Объясняет назначение каждой папки
+- Предоставляет до 5 high-level insights об архитектуре
+- Структурированный формат с примерами
+- Поддерживает множество языков программирования и экосистем
+
+**Промт:**
+```typescript
+function createOnboardingPrompt(context: string): string {
+  return `
+    As a helpful AI assistant, your task is to onboard a new developer to this project.
+    Use the following context about the project structure, READMEs, and dependency files to create a comprehensive overview:
+
+    ${context}
+
+    Please provide an overview of the project with the following guidelines:
+    - Determine the most important folders in the project, at most 10
+    - Go through each important folder step-by-step:
+      - Explain what each folder does in isolation by summarzing the README or package.json file, if available
+      - Mention the most popular or common packages used in that folder and their roles.
+    - After covering individual folders, zoom out to explain at most 5 high-level insights about the project's architecture:
+      - How different parts of the codebase fit together.
+      - The overall project architecture or design patterns evident from the folder structure and dependencies.
+    - Provide at most 5 additional insights on the project's architecture that weren't covered in the folder-by-folder breakdown.
+
+    Your response should be structured, clear, and focused on giving the new developer both a detailed understanding of individual components and a high-level overview of the project as a whole.
+
+    Here is an example of a valid response:
+
+    ## Important folders
+
+    ### /folder1
+    - Description: Contains the main application logic.
+    - Key packages: Express.js for routing, Mongoose for database operations.
+
+    #### /folder1/folder2
+
+    ## Project Architecture
+    - The frontend is built using React and Redux for state management.
+    - The backend is a Node.js application using Express.js for routing and Mongoose for database operations.
+    - The application follows a Model-View-Controller (MVC) architecture.
+
+    ## Additional Insights
+    - The project is using a monorepo structure.
+    - The project uses TypeScript for type checking.
+  `;
+}
+```
+
+**Контекст включает:**
+- Структуру папок (отфильтрованную через .gitignore)
+- Содержимое всех README.md файлов
+- Содержимое файлов управления зависимостями: package.json, requirements.txt, Gemfile, pom.xml, build.gradle, composer.json, Cargo.toml, go.mod, packages.config, *.csproj, pubspec.yaml, Project.toml, mix.exs, rebar.config, shard.yml, Package.swift, dependencies.gradle, Podfile, *.cabal, dub.json
+
+---
+
+### 2.5 Chat Title Generation
+
+**Файл:** `core/util/chatDescriber.ts:12-13`
+
+**Назначение:** Генерирует краткий заголовок для чата на основе первого сообщения пользователя.
+
+**Особенности:**
+- Генерирует заголовок из 3-4 слов
+- Избегает глаголов, если они не относятся напрямую к содержанию
+- Не добавляет пунктуацию в конце
+- Использует максимум 16 токенов
+- Убирает кодовые блоки перед генерацией
+
+**Промт:**
+```typescript
+static prompt: string | undefined =
+  "Given the following... please reply with a title for the chat that is 3-4 words in length, all words used should be directly related to the content of the chat, avoid using verbs unless they are directly related to the content of the chat, no additional text or explanation, you don't need ending punctuation.\n\n";
+```
+
+---
