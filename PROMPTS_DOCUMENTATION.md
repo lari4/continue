@@ -865,3 +865,164 @@ export const MERCURY_SYSTEM_PROMPT =
 ```
 
 ---
+
+## 5. Промты Редактирования Кода и Автодополнения
+
+### 5.1 Edit Prompts (Промты для Редактирования)
+
+**Файлы:** `core/llm/templates/edit/*.ts`
+
+Эти промты используются для направленного редактирования кода с разными LLM провайдерами.
+
+**Основные шаблоны:**
+
+- **`simplifiedEditPrompt`** - Базовый промт с prefix, highlighted, suffix
+- **`claudeEditPrompt`** - Специализированный промт для Claude
+- **`gptEditPrompt`** - Оркестратор для GPT (insertion vs full file)
+- **`gptInsertionEditPrompt`** - Вставка кода в позицию курсора
+- **`gptFullFileEditPrompt`** - Полная перезапись файла
+- **`codestralEditPrompt`** - Для Codestral модели
+- **`deepseekEditPrompt`** - Для DeepSeek модели
+- **`llama3EditPrompt`** - Для Llama 3
+
+**Типичная структура edit промта:**
+```
+Префикс кода (контекст до)
+→ Выделенная область для редактирования
+Суффикс кода (контекст после)
+
+Инструкция: "Перепишите выделенный код для [задача]"
+```
+
+---
+
+### 5.2 Autocomplete Templates (FIM - Fill-in-the-Middle)
+
+**Файл:** `core/autocomplete/templating/AutocompleteTemplate.ts`
+
+Шаблоны для автодополнения кода используют специальные токены для указания позиции курсора.
+
+**Поддерживаемые модели:**
+
+1. **CodeLlama FIM** - `<PRE>`, `<SUF>`, `<MID>`
+2. **DeepSeek** - `<|fim_begin|>`, `<|fim_hole|>`, `<|fim_end|>`
+3. **StarCoder 2** - `<fim_prefix>`, `<fim_suffix>`, `<fim_middle>`
+4. **Codestral** - `[SUFFIX]`, `[PREFIX]`
+5. **Codestral Multifile** - Включает контекст из нескольких файлов
+6. **Mercury Multifile** - Расширенный контекст для Mercury
+7. **CodeGemma** - `<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>`
+8. **Qwen Coder** - `<fim_prefix>`, `<fim_suffix>`, `<|fim_middle|>`
+9. **Granite 4** - `<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>`
+10. **CodeGeeX** - С поддержкой references
+11. **GPT Autocomplete** - Использует `[BLANK]` placeholder
+12. **Hole Filler** - Детальный промт для GPT/Claude
+
+**Пример Hole Filler Template:**
+```typescript
+Messages: [
+  { role: "system", content: "You are an expert programmer..." },
+  { role: "user", content: `Here is the code before the hole:
+\`\`\`
+{prefix}
+\`\`\`
+
+Here is the code after the hole:
+\`\`\`
+{suffix}
+\`\`\`
+
+Please fill in the hole...` }
+]
+```
+
+---
+
+### 5.3 Chat Format Templates
+
+**Файл:** `core/llm/templates/chat.ts`
+
+Шаблоны для форматирования сообщений под разные LLM провайдеры.
+
+**Поддерживаемые форматы:**
+
+1. **Llama 2** - `<s>[INST]`, `[/INST]`, `<<SYS>>`, `<</SYS>>`
+2. **Llama 3** - `<|begin_of_text|>`, `<|start_header_id|>`, `<|end_header_id|>`
+3. **Claude (Legacy)** - `\n\nHuman:`, `\n\nAssistant:`
+4. **ChatML** - `<|im_start|>`, `<|im_end|>`
+5. **Alpaca** - `### Instruction:`, `### Response:`
+6. **Zephyr** - `<|system|>`, `<|user|>`, `<|assistant|>`
+7. **DeepSeek** - Специальные маркеры для system/user/assistant
+8. **Phi-2** - `Instruct:`, `Output:`
+9. **Phind** - `### System Prompt`, `### User Message`, `### Assistant`
+10. **OpenChat** - `GPT4 Correct User:`, `GPT4 Correct Assistant:`
+11. **Gemma** - `<start_of_turn>user`, `<start_of_turn>model`
+12. **Granite** - `<|start_of_role|>`, `<|end_of_role|>`
+13. **Codestral** - Специальный формат для Codestral
+14. **LLaVA** - Поддержка изображений
+
+**Общая схема:**
+```
+[System marker] System message [/System marker]
+[User marker] User message [/User marker]
+[Assistant marker] Assistant response [/Assistant marker]
+```
+
+---
+
+## 6. Дополнительные Промты
+
+### 6.1 Rule Generation Prompt
+
+**Файл:** `gui/src/components/GenerateRuleDialog/useRuleGeneration.ts`
+
+**Назначение:** Генерация AI правил кодирования для проекта.
+
+**Промт:**
+```typescript
+const RULE_GENERATION_SYSTEM_MESSAGE = `You are an expert at creating AI coding rules.
+Generate a clear, actionable rule based on the user's request.
+Include examples if relevant.
+The rule should be specific enough to guide AI behavior but flexible enough to apply broadly.
+
+Format the rule as:
+- Title: Brief, descriptive title
+- Description: What the rule does
+- Examples: Code examples showing the rule in action (if applicable)
+`;
+```
+
+---
+
+### 6.2 Lazy Apply Prompt
+
+**Файл:** `core/edit/lazy/prompts.ts`
+
+**Назначение:** Применение изменений кода с "ленивыми" комментариями (UNCHANGED CODE).
+
+**Промт Claude 3.5 Sonnet:**
+```typescript
+export const claude35SonnetLazyApplyPrompt = `Apply the changes specified in the new code to the old code.
+Return the full new file contents with all changes applied.
+Use "// ... UNCHANGED CODE ..." (or the appropriate comment syntax for the language)
+for large blocks of code that remain exactly the same.
+Maintain all indentation and formatting.
+`;
+```
+
+---
+
+## Итоговая Статистика Промтов
+
+- **3** основных системных сообщения (Chat, Agent, Plan)
+- **10** CLI-специфичных модификаций
+- **5** slash-команд с промтами
+- **10+** определений инструментов
+- **2** Next Edit AI системы (Instinct, Mercury)
+- **15+** edit промтов для разных моделей
+- **13+** autocomplete/FIM шаблонов
+- **15+** chat format templates
+- **5+** utility промтов
+
+**Всего: 75+ различных промтов и шаблонов**
+
+---
