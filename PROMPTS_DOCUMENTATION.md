@@ -479,3 +479,297 @@ static prompt: string | undefined =
 ```
 
 ---
+
+## 3. Промты Определений Инструментов (Tool Definition Prompts)
+
+Каждый инструмент имеет встроенные описания и инструкции, которые автоматически добавляются в системное сообщение для AI.
+
+### 3.1 editFile - Редактирование Существующего Файла
+
+**Файл:** `core/tools/definitions/editFile.ts`
+
+**Назначение:** Редактирование существующих файлов с использованием "ленивого" форматирования кода.
+
+**Особенности:**
+- НЕЛЬЗЯ вызывать параллельно с другими инструментами
+- Требует предварительного чтения файла если содержимое неизвестно
+- Использует "ленивые" комментарии для больших файлов
+- Показывает только необходимые изменения
+
+**Описание инструмента:**
+```typescript
+description: `Use this tool to edit an existing file. If you don't know the contents of the file, read it first.\n${EDIT_CODE_INSTRUCTIONS}\n${NO_PARALLEL_TOOL_CALLING_INSTRUCTION}`
+```
+
+**Описание в системном сообщении:**
+```typescript
+systemMessageDescription: {
+  prefix: `To edit an EXISTING file, use the ${BuiltInToolNames.EditExistingFile} tool with
+- filepath: the relative filepath to the file.
+- changes: Any modifications to the file, showing only needed changes. Do NOT wrap this in a codeblock or write anything besides the code changes. In larger files, use brief language-appropriate placeholders for large unmodified sections, e.g. '// ... existing code ...'
+Only use this tool if you already know the contents of the file. Otherwise, use the ${BuiltInToolNames.ReadFile} or ${BuiltInToolNames.ReadCurrentlyOpenFile} tool to read it first.
+For example:`,
+  exampleArgs: [
+    ["filepath", "path/to/the_file.ts"],
+    ["changes", "// ... existing code ...\nfunction subtract(a: number, b: number): number {\n  return a - b;\n}\n// ... rest of code ..."]
+  ]
+}
+```
+
+---
+
+### 3.2 readFile - Чтение Файла
+
+**Файл:** `core/tools/definitions/readFile.ts`
+
+**Назначение:** Чтение содержимого существующих файлов.
+
+**Особенности:**
+- Read-only инструмент (не требует разрешения)
+- Мгновенное выполнение
+- Поддерживает относительные пути, абсолютные пути, tilde paths, file:// URI
+- Проверяет находится ли файл внутри workspace
+
+**Описание инструмента:**
+```typescript
+description: "Use this tool if you need to view the contents of an existing file."
+```
+
+**Описание в системном сообщении:**
+```typescript
+systemMessageDescription: {
+  prefix: `To read a file with a known filepath, use the ${BuiltInToolNames.ReadFile} tool. For example, to read a file located at 'path/to/file.txt', you would respond with this:`,
+  exampleArgs: [["filepath", "path/to/the_file.txt"]]
+}
+```
+
+---
+
+### 3.3 createNewFile - Создание Нового Файла
+
+**Файл:** `core/tools/definitions/createNewFile.ts`
+
+**Назначение:** Создание нового файла с содержимым.
+
+**Особенности:**
+- Использовать только когда файл не существует
+- Требует разрешения пользователя
+- Мгновенное выполнение
+- Поддерживает различные форматы путей
+
+**Описание инструмента:**
+```typescript
+description: "Create a new file. Only use this when a file doesn't exist and should be created"
+```
+
+**Описание в системном сообщении:**
+```typescript
+systemMessageDescription: {
+  prefix: `To create a NEW file, use the ${BuiltInToolNames.CreateNewFile} tool with the relative filepath and new contents. For example, to create a file located at 'path/to/file.txt', you would respond with:`,
+  exampleArgs: [
+    ["filepath", "path/to/the_file.txt"],
+    ["contents", "Contents of the file"]
+  ]
+}
+```
+
+---
+
+### 3.4 multiEdit - Множественное Редактирование
+
+**Файл:** `core/tools/definitions/multiEdit.ts`
+
+**Назначение:** Выполнение нескольких операций find-and-replace в одном файле за один вызов.
+
+**Особенности:**
+- НЕЛЬЗЯ вызывать параллельно с другими инструментами
+- Все правки применяются последовательно
+- Атомарная операция - либо все правки успешны, либо ни одна не применяется
+- ВСЕГДА нужно читать файл перед редактированием
+- Каждая правка работает с результатом предыдущей
+- Поддерживает replace_all для переименования переменных
+
+**Описание инструмента:**
+```typescript
+description: `Use this tool to make multiple edits to a single file in one operation. It allows you to perform multiple find-and-replace operations efficiently.
+
+To make multiple edits to a file, provide the following:
+1. filepath: The path to the file to modify, RELATIVE to the project/workspace root (verify the directory path is correct)
+2. edits: An array of edit operations to perform, where each edit contains:
+   - old_string: The text to replace (must match the old file contents exactly, including all whitespace/indentation)
+   - new_string: The edited text to replace the old_string
+   - replace_all: Replace all occurrences of old_string. This parameter is optional and defaults to false.
+
+IMPORTANT:
+- Files may be modified between tool calls by users, linters, etc, so always make all edits in one tool call where possible. For example, do not only edit imports if there are other changes in the file, as unused imports may be removed by a linter between tool calls.
+- All edits are applied in sequence, in the order they are provided
+- Each edit operates on the result of the previous edit, so plan your edits carefully to avoid conflicts between sequential operations
+- Edits are atomic - all edits must be valid for the operation to succeed - if any edit fails, none will be applied
+- This tool is ideal when you need to make several changes to different parts of the same file
+
+CRITICAL REQUIREMENTS:
+1. ALWAYS use the ReadFile tool just before making edits, to understand the file's up-to-date contents and context. The user can also edit the file while you are working with it.
+2. This tool CANNOT be called in parallel with other tools.
+3. When making edits:
+- Ensure all edits result in idiomatic, correct code
+- Do not leave the code in a broken state
+- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked
+- Use replace_all for replacing and renaming all matches for a string across the file. This parameter is useful if you want to rename a variable, for instance
+
+WARNINGS:
+- If earlier edits affect the text that later edits are trying to find, files can become mangled
+- The tool will fail if edits.old_string doesn't match the file contents exactly (including whitespace)
+- The tool will fail if edits.old_string and edits.new_string are the same - they MUST be different`
+```
+
+---
+
+### 3.5 grepSearch - Поиск по Регулярному Выражению
+
+**Файл:** `core/tools/definitions/grepSearch.ts`
+
+**Назначение:** Выполнение regex поиска по репозиторию с использованием ripgrep.
+
+**Особенности:**
+- Read-only инструмент
+- Мгновенное выполнение
+- Исключает build, cache, secrets директории
+- Вывод может быть усечен - используйте целевые запросы
+- Поддерживает regex с alternation (word1|word2) и character classes
+
+**Описание инструмента:**
+```typescript
+description: "Performs a regex search over the repository using ripgrep. Will not include results for many build, cache, secrets dirs/files. Output may be truncated, so use targeted queries"
+```
+
+**Описание параметра query:**
+```typescript
+description: "The search query to use. Must be the exact string to be searched or a valid ripgrep expression. Use regex with alternation (e.g., 'word1|word2|word3) or character classes to find multiple potential words in a single search."
+```
+
+---
+
+### 3.6 globSearch - Поиск Файлов по Паттерну
+
+**Файл:** `core/tools/definitions/globSearch.ts`
+
+**Назначение:** Рекурсивный поиск файлов по glob паттернам.
+
+**Особенности:**
+- Read-only инструмент
+- Мгновенное выполнение
+- Поддерживает ** для рекурсивного поиска
+- Исключает build, cache, secrets директории
+- Вывод может быть усечен - используйте целевые паттерны
+
+**Описание инструмента:**
+```typescript
+description: "Search for files recursively in the project using glob patterns. Supports ** for recursive directory search. Will not show many build, cache, secrets dirs/files (can use ls tool instead). Output may be truncated; use targeted patterns"
+```
+
+---
+
+### 3.7 runTerminalCommand - Выполнение Команды в Терминале
+
+**Файл:** `core/tools/definitions/runTerminalCommand.ts`
+
+**Назначение:** Выполнение команд в терминале/shell.
+
+**Особенности:**
+- Требует разрешения пользователя
+- Shell не сохраняет состояние между командами
+- Поддержка фонового выполнения (waitForCompletion=false)
+- НЕ использовать для редактирования файлов (использовать Edit/MultiEdit инструменты)
+- Оптимизация под текущую платформу и shell
+
+**Описание инструмента:**
+```typescript
+description: `Run a terminal command in the current directory.
+The shell is not stateful and will not remember any previous commands.
+When a command is run in the background ALWAYS suggest using shell commands to stop it; NEVER suggest using Ctrl+C.
+When suggesting subsequent shell commands ALWAYS format them in shell command blocks.
+Do NOT perform actions requiring special/admin privileges.
+IMPORTANT: To edit files, use Edit/MultiEdit tools instead of bash commands (sed, awk, etc).
+Choose terminal commands and scripts optimized for ${os.platform()} and ${os.arch()} and shell ${getPreferredShell()}.`
+```
+
+---
+
+### 3.8 codebaseTool - Семантический Поиск по Кодовой Базе
+
+**Файл:** `core/tools/definitions/codebaseTool.ts`
+
+**Назначение:** Семантический поиск релевантного кода на основе естественного языкового запроса.
+
+**Особенности:**
+- Read-only инструмент
+- Не мгновенный (требует времени на обработку)
+- Использует естественный язык для описания того, что ищется
+- Помогает найти релевантный контекст для понимания или работы с кодовой базой
+
+**Описание инструмента:**
+```typescript
+description: "Use this tool to semantically search through the codebase and retrieve relevant code snippets based on a natural language query. This helps find relevant code context for understanding or working with the codebase."
+```
+
+**Описание параметра query:**
+```typescript
+description: "Natural language description of what you're looking for in the codebase (e.g., 'authentication logic', 'database connection setup', 'error handling')"
+```
+
+**Пример использования:**
+```typescript
+exampleArgs: [
+  ["query", "How is user authentication handled in this codebase?"]
+]
+```
+
+---
+
+### 3.9 viewRepoMap - Просмотр Карты Репозитория
+
+**Файл:** `core/tools/definitions/viewRepoMap.ts`
+
+**Назначение:** Предоставляет визуальное представление структуры и организации проекта.
+
+**Особенности:**
+- Read-only инструмент
+- Мгновенное выполнение
+- Не требует параметров
+- Показывает общую структуру репозитория
+
+**Описание инструмента:**
+```typescript
+description: "View the repository map"
+```
+
+**Описание в системном сообщении:**
+```typescript
+prefix: `To view the repository map, use the ViewRepoMap tool. This will provide a visual representation of the project's structure and organization.`
+```
+
+---
+
+### 3.10 viewDiff - Просмотр Git Diff
+
+**Файл:** `core/tools/definitions/viewDiff.ts`
+
+**Назначение:** Показывает текущие изменения в рабочей директории по сравнению с последним коммитом.
+
+**Особенности:**
+- Read-only инструмент
+- Мгновенное выполнение
+- Не требует параметров
+- Не требует разрешения
+
+**Описание инструмента:**
+```typescript
+description: "View the current diff of working changes"
+```
+
+**Описание в системном сообщении:**
+```typescript
+prefix: `To view the current git diff, use the ViewDiff tool. This will show you the changes made in the working directory compared to the last commit.`
+```
+
+---
