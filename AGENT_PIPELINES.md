@@ -339,3 +339,437 @@ Tool Execution
 ```
 
 ---
+
+## Pipeline 3: Plan Mode (Read-Only Исследование)
+
+**Назначение:** Режим планирования для исследования кодовой базы без внесения изменений. AI может только читать и анализировать.
+
+**Основные файлы:**
+- Использует ту же инфраструктуру что и Agent Mode
+- `core/llm/defaultSystemMessages.ts` - DEFAULT_PLAN_SYSTEM_MESSAGE
+
+### Отличия от Agent Mode:
+
+```
+┌──────────────────────────────────┐
+│ Plan Mode Restrictions           │
+├──────────────────────────────────┤
+│ ✓ readFile                       │
+│ ✓ grepSearch                     │
+│ ✓ globSearch                     │
+│ ✓ viewDiff                       │
+│ ✓ viewRepoMap                    │
+│ ✓ codebaseTool                   │
+│                                  │
+│ ✗ editFile                       │
+│ ✗ multiEdit                      │
+│ ✗ createNewFile                  │
+│ ✗ runTerminalCommand (write)     │
+└──────────────────────────────────┘
+```
+
+**Системное сообщение:**
+```
+You are in plan mode.
+Only use read-only tools.
+Do not use any tools that would write to non-temporary files.
+If the user wants to make changes, offer to switch to Agent mode.
+```
+
+---
+
+## Pipeline 4: Autocomplete/FIM (Fill-In-the-Middle)
+
+**Назначение:** Автодополнение кода в реальном времени на основе контекста.
+
+**Основные файлы:**
+- `core/autocomplete/CompletionProvider.ts` - главный провайдер
+- `core/autocomplete/templating/index.ts` - конструирование промтов
+- `core/autocomplete/generation/CompletionStreamer.ts` - streaming
+
+### Схема потока:
+
+```
+┌──────────────────────────────────────────┐
+│ Курсор движется / Пользователь печатает  │
+└────────┬─────────────────────────────────┘
+         │ (debounce ~100ms)
+         ▼
+┌──────────────────────────────────────────┐
+│ Context Gathering                         │
+│ - Текущий файл (prefix/suffix)           │
+│ - Недавно открытые файлы                 │
+│ - Git diff hunks                          │
+│ - LSP definitions                         │
+│ - Import statements                       │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Prompt Construction                       │
+│                                           │
+│ Template (модель-зависимый):              │
+│ CodeLlama: <PRE>prefix<SUF>suffix<MID>    │
+│ DeepSeek: <|fim_begin|>...<|fim_end|>     │
+│ Codestral: [SUFFIX]...[PREFIX]            │
+│                                           │
+│ + Recently opened files context           │
+│ + Token limit enforcement                 │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Model Inference (non-streaming)           │
+│ - Multiline detection                     │
+│ - Temperature: 0.1-0.3                    │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Post-Processing                           │
+│ - Remove code block markers               │
+│ - Bracket matching                        │
+│ - Trailing whitespace cleanup             │
+│ - Single vs multiline formatting          │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Display as Inline Suggestion              │
+│ User: Tab to accept, Esc to reject        │
+└───────────────────────────────────────────┘
+```
+
+**Пример FIM промта (CodeLlama):**
+```
+<PRE>
+function calculateTotal(items) {
+  let total = 0;
+  for (const item of items) {
+    total += |cursor|
+<SUF>
+  }
+  return total;
+}
+<MID>
+```
+
+**Model Output:**
+```
+item.price * item.quantity;
+```
+
+---
+
+## Pipeline 5: Next Edit AI (Predictive Editing)
+
+**Назначение:** Предсказание следующего редактирования кода на основе истории изменений и контекста.
+
+**Основные файлы:**
+- `core/nextEdit/NextEditProvider.ts` - провайдер
+- `core/nextEdit/providers/InstinctNextEditProvider.ts` - Instinct
+- `core/nextEdit/providers/MercuryCoderNextEditProvider.ts` - Mercury
+
+### Схема (Instinct Model):
+
+```
+┌──────────────────────────────────────────┐
+│ Пользователь редактирует код              │
+│ - Делает несколько изменений              │
+│ - Курсор в определенной позиции           │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Context Building                          │
+│                                           │
+│ ### Context:                              │
+│ <|context_file|> related/file.ts          │
+│ <|snippet|> ...code...                    │
+│                                           │
+│ ### User Edits: (recent → old)            │
+│ + added line                              │
+│ - removed line                            │
+│                                           │
+│ ### User Excerpt:                         │
+│ <|editable_region_start|>                 │
+│ current code                              │
+│ <|user_cursor_is_here|>                   │
+│ <|editable_region_end|>                   │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Instinct Model Inference                  │
+│ System: INSTINCT_SYSTEM_PROMPT            │
+│ User: "Predict next edit..."              │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Model Output (только код в editable       │
+│ region, без тегов)                        │
+│                                           │
+│ Predicted next changes...                 │
+└────────┬─────────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────────┐
+│ Diff Generation & Display                 │
+│ - Сравнивает с текущим кодом              │
+│ - Показывает как inline suggestion        │
+└───────────────────────────────────────────┘
+```
+
+**Ключевые отличия моделей:**
+
+| Особенность | Instinct | Mercury Coder |
+|------------|----------|---------------|
+| Editable Region | Маркеры `<|editable_region_start/end|>` | Теги `<|code_to_edit|>` |
+| History Format | Unified diff (recent → old) | Unified diff (old → recent) |
+| Output | Только код | Код + теги |
+| Line Numbers | Нет | Да (#\|) |
+| Context Files | `<|context_file|>` + `<|snippet|>` | `<|recently_viewed_code_snippets|>` |
+
+---
+
+## Pipeline 6: Slash Commands Execution
+
+**Назначение:** Выполнение специализированных команд с предопределенными промтами.
+
+**Основные файлы:**
+- `core/commands/slash/built-in-legacy/` - встроенные команды
+- `core/commands/slash/customSlashCommand.ts` - кастомные команды
+- `core/llm/streamChat.ts` - точка входа
+
+### Схема:
+
+```
+┌──────────────────────────────────────┐
+│ Пользователь вводит: "/commit"       │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Command Detection                     │
+│ - Проверка в config.slashCommands     │
+│ - Резолв команды                      │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Command Execution                     │
+│                                       │
+│ Пример: /commit                       │
+│ 1. Получить git diff                  │
+│ 2. Построить промт:                   │
+│    "Generate commit message..."       │
+│ 3. Вызвать LLM                        │
+│ 4. Стримить результат                 │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Output Streaming                      │
+│ - Результат выводится чанками         │
+│ - Логирование в PromptLog             │
+└──────────────────────────────────────┘
+```
+
+**Примеры команд:**
+
+| Команда | Промт | Вход |
+|---------|-------|------|
+| `/commit` | "Generate commit message..." | git diff |
+| `/review` | "Review code focusing on..." | Выделенный код |
+| `/issue` | "Generate GitHub issue..." | Описание проблемы |
+| `/onboard` | "Onboard new developer..." | Структура проекта |
+
+---
+
+## Pipeline 7: Code Editing (editFile & multiEdit)
+
+**Назначение:** Применение изменений к файлам двумя способами - через AI streaming diff или точные find-replace операции.
+
+### 7A. editFile Tool (AI-Generated Diff)
+
+```
+┌──────────────────────────────────────┐
+│ Tool Call: editFile                   │
+│ {                                     │
+│   filepath: "src/app.ts",             │
+│   changes: "// ... existing\nNEW CODE│
+│            \n// ... rest"             │
+│ }                                     │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ streamDiffLines()                     │
+│                                       │
+│ 1. Read original file                 │
+│ 2. Construct edit prompt:             │
+│    "Prefix: ...existing code          │
+│     Highlighted: OLD CODE             │
+│     Suffix: ...rest                   │
+│     Rewrite highlighted to: NEW CODE" │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ LLM Streaming                         │
+│ - Generates new code line by line     │
+│ - Filters code blocks, English text   │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Myers Diff Algorithm                  │
+│ - Сравнивает старый vs новый код      │
+│ - Генерирует unified diff             │
+│ - Стримит diff построчно              │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Apply to Editor                       │
+│ - Inline decorations                  │
+│ - Accept/Reject UI                    │
+└──────────────────────────────────────┘
+```
+
+### 7B. multiEdit Tool (Find-Replace)
+
+```
+┌──────────────────────────────────────┐
+│ Tool Call: multiEdit                  │
+│ {                                     │
+│   filepath: "src/utils.ts",           │
+│   edits: [                            │
+│     {                                 │
+│       old_string: "const x = 1",      │
+│       new_string: "const x = 2"       │
+│     },                                │
+│     {                                 │
+│       old_string: "oldFunc()",        │
+│       new_string: "newFunc()",        │
+│       replace_all: true               │
+│     }                                 │
+│   ]                                   │
+│ }                                     │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ preprocessArgs()                      │
+│                                       │
+│ 1. Read file contents                 │
+│ 2. Validate all edits:                │
+│    - old_string exists?               │
+│    - old_string ≠ new_string?         │
+│    - Exact match (включая whitespace)?│
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Execute Sequentially                  │
+│                                       │
+│ fileContents = original               │
+│ for each edit:                        │
+│   fileContents = replace(             │
+│     fileContents,                     │
+│     edit.old_string,                  │
+│     edit.new_string,                  │
+│     edit.replace_all                  │
+│   )                                   │
+└────────┬─────────────────────────────┘
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ Atomic Application                    │
+│ - Все правки успешны → применить      │
+│ - Любая ошибка → откатить все         │
+│ - Записать новый контент файла        │
+└──────────────────────────────────────┘
+```
+
+**Сравнение:**
+
+| Особенность | editFile | multiEdit |
+|-------------|----------|-----------|
+| Подход | AI генерирует diff | Точные find-replace |
+| Точность | Может варьироваться | 100% детерминированно |
+| Гибкость | Умные изменения | Точные замены |
+| Streaming | Да | Нет |
+| Использование | Сложные правки | Простые замены |
+| Параллельность | Нет | Нет |
+
+---
+
+## Итоговая Схема Взаимодействия
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                     USER INPUT                           │
+└────────────┬────────────────────────────────────────────┘
+             │
+     ┌───────┴────────┐
+     │                │
+     ▼                ▼
+┌─────────┐      ┌─────────────┐
+│  Chat   │      │   Agent     │
+│  Mode   │      │   Mode      │
+│         │      │  ┌──────┐   │
+│  Text   │      │  │Tools │   │
+│  Only   │      │  └──┬───┘   │
+│         │      │     │       │
+│  Apply  │      │     ▼       │
+│  Button │      │  Multi-     │
+│         │      │  Step       │
+└────┬────┘      └──────┬──────┘
+     │                  │
+     │                  ▼
+     │           ┌────────────┐
+     │           │ Read Tools │
+     │           │ Write Tools│
+     │           │ Bash Tools │
+     │           └──────┬─────┘
+     │                  │
+     └──────────┬───────┘
+                │
+                ▼
+         ┌─────────────┐
+         │   Result    │
+         │   Display   │
+         └─────────────┘
+
+Parallel Processes:
+┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+│ Autocomplete │  │  Next Edit   │  │    Slash     │
+│   (typing)   │  │  (predicts)  │  │  Commands    │
+└──────────────┘  └──────────────┘  └──────────────┘
+```
+
+---
+
+## Глоссарий
+
+**FIM (Fill-In-the-Middle)** - Техника автодополнения, где модель получает код до и после курсора и генерирует код между ними.
+
+**Tool Call** - Вызов функции/инструмента AI моделью для выполнения действия (чтение файла, редактирование, и т.д.).
+
+**Streaming** - Инкрементальная отправка данных чанками вместо ожидания полного ответа.
+
+**Context Items** - Элементы контекста (файлы, фрагменты кода), передаваемые в промт.
+
+**Lazy Comments** - Плейсхолдеры типа `// ... existing code ...` для сокращения вывода кода.
+
+**Diff** - Различия между двумя версиями файла, показывающие добавления/удаления.
+
+**Atomic Operation** - Операция, которая либо выполняется полностью, либо не выполняется вовсе.
+
+**Read-Only Tools** - Инструменты, которые только читают данные без изменений.
+
+**Editable Region** - Область кода, которую AI может редактировать в Next Edit mode.
+
+---
